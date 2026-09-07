@@ -32,9 +32,10 @@ export class QueueEngine {
    * Initialize the queue with parsed contact data
    * @param {Array} contacts - Array of { phone, variables, media }
    * @param {string} messageTemplate - Template string with {{variables}}
+   * @param {Object|null} media - Optional media attachment object { dataUrl, filename, mimeType, size }
    * @returns {Object} Stats about added/skipped items
    */
-  async initialize(contacts, messageTemplate) {
+  async initialize(contacts, messageTemplate, media = null) {
     this.items = [];
     this.duplicateSet.clear();
     this.currentIndex = 0;
@@ -60,8 +61,8 @@ export class QueueEngine {
         id: this._generateId(),
         phone: normalizedPhone,
         variables: contact.variables || {},
-        messageTemplate: messageTemplate,
-        media: contact.media || null,
+        messageTemplate: messageTemplate || '',
+        media: contact.media || media || null,
         status: QueueStatus.PENDING,
         attempts: 0,
         maxAttempts: 3,

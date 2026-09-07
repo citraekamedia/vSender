@@ -1,5 +1,72 @@
-/* Content script injected styles */
+/* Content script injected styles for vSender */
 
-#wa-bulk-sender-btn button:active {
-  transform: scale(0.95) !important;
+#wa-bulk-sender-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  box-sizing: border-box;
+  flex-shrink: 0;
 }
+
+/* Positioned in leftmost navigation rail */
+#wa-bulk-sender-btn.vsender-target-rail {
+  margin: 6px auto;
+  width: 100%;
+}
+
+/* Positioned in side panel header / toolbar */
+#wa-bulk-sender-btn.vsender-target-side_header_options,
+#wa-bulk-sender-btn.vsender-target-side_header,
+#wa-bulk-sender-btn.vsender-target-side_new_chat {
+  margin: 0 4px;
+}
+
+#wa-bulk-sender-btn .vsender-btn {
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  min-height: 40px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: 0;
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  outline: none;
+  box-sizing: border-box;
+  transition: background-color 0.2s ease, transform 0.15s ease;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#wa-bulk-sender-btn .vsender-btn:hover {
+  background-color: var(--background-default-hover, rgba(134, 150, 160, 0.15));
+  transform: scale(1.08);
+}
+
+#wa-bulk-sender-btn .vsender-btn:active {
+  transform: scale(0.92) !important;
+  background-color: var(--background-default-active, rgba(134, 150, 160, 0.25));
+}
+
+#wa-bulk-sender-btn .vsender-icon-img {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+  pointer-events: none;
+  border-radius: 4px;
+  display: block;
+}
+
+#wa-bulk-sender-btn .vsender-icon-svg {
+  width: 24px;
+  height: 24px;
+  pointer-events: none;
+  display: none;
+}
+

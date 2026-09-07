@@ -20,7 +20,7 @@
         </div>
         <div>
           <h1 class="header-title">vSender</h1>
-          <span class="header-version">v1.1.4</span>
+          <span class="header-version">v1.2.6</span>
         </div>
       </div>
       <div class="header-status" id="connectionStatus">
@@ -117,21 +117,52 @@
         <button class="btn btn--outline btn--sm" id="addMapping">+ Add Variable Mapping</button>
       </div>
 
-      <!-- Step 3: Message Template -->
+      <!-- Step 3: Message & Media -->
       <div class="card" id="stepMessage" style="display:none;">
         <div class="card-header">
           <span class="step-badge">3</span>
-          <h2 class="card-title">Compose Message</h2>
+          <h2 class="card-title">Compose & Media</h2>
         </div>
+
+        <!-- Image Attachment Section -->
+        <div class="form-group">
+          <label class="form-label">Attach Image <span class="optional">(Optional)</span></label>
+          <div class="media-upload-zone" id="imageUploadZone">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" class="media-icon">
+              <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+              <circle cx="8.5" cy="8.5" r="1.5"></circle>
+              <polyline points="21 15 16 10 5 21"></polyline>
+            </svg>
+            <span class="media-upload-text">Click or drop image here</span>
+            <span class="media-upload-hint">PNG, JPG, WEBP, GIF (Max 5MB)</span>
+            <input type="file" id="imageInput" accept="image/png,image/jpeg,image/jpg,image/webp,image/gif" hidden>
+          </div>
+
+          <div class="image-preview-card" id="imagePreviewCard" style="display:none;">
+            <div class="image-preview-wrapper">
+              <img id="imagePreviewImg" class="image-preview-thumb" alt="Attached Preview">
+              <div class="image-preview-details">
+                <span class="image-preview-name" id="imagePreviewName">image.png</span>
+                <span class="image-preview-size" id="imagePreviewSize">0 KB</span>
+              </div>
+            </div>
+            <button class="btn btn--ghost btn--sm image-preview-remove" id="btnRemoveImage" type="button" title="Remove image">✕</button>
+          </div>
+        </div>
+
         <div class="form-group" id="templateEditorGroup">
-          <label class="form-label">Message Template</label>
-          <textarea class="form-textarea" id="messageTemplate" rows="5"
+          <label class="form-label" id="templateEditorLabel">Message Template</label>
+          <textarea class="form-textarea" id="messageTemplate" rows="4"
             placeholder="Hi {{name}}, this is a message from our team. Your code is {{code|N/A}}."></textarea>
-          <p class="form-hint">Use {{variable}} for personalization. Add fallback with {{variable|default}}.</p>
+          <p class="form-hint" id="templateEditorHint">Use {{variable}} for personalization. Add fallback with {{variable|default}}.</p>
         </div>
         <div class="template-vars" id="templateVars"></div>
         <div class="preview-box" id="previewBox" style="display:none;">
           <div class="preview-label">Preview (first contact):</div>
+          <div class="preview-image-container" id="previewImageContainer" style="display:none;">
+            <img id="previewBoxImg" class="preview-box-thumb" alt="Preview attachment">
+            <span class="preview-image-badge" id="previewImageBadge">Attached Image</span>
+          </div>
           <div class="preview-content" id="previewContent"></div>
         </div>
       </div>
@@ -307,13 +338,14 @@
       </div>
 
       <div class="card">
-        <h2 class="card-title">Data</h2>
+        <h2 class="card-title">Extension & Data</h2>
+        <button class="btn btn--secondary btn--full" id="btnReloadExtension" style="margin-bottom: 8px;">🔄 Reload Extension & Refresh WhatsApp</button>
         <button class="btn btn--danger btn--full" id="btnClearAll">Clear All Data</button>
       </div>
 
       <div class="card about-card">
         <h2 class="card-title">About</h2>
-        <p class="about-text">vSender v1.1.4</p>
+        <p class="about-text">vSender v1.2.6</p>
         <p class="about-text about-text--muted">Send personalized messages on WhatsApp Web with CSV upload, smart
           delays, and full control.</p>
         <p class="about-text about-text--muted">⚠️ Use responsibly. Follow WhatsApp's Terms of Service.</p>

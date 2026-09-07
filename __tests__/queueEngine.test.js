@@ -89,6 +89,33 @@ describe('QueueEngine', () => {
         expect(item.status).toBe(QueueStatus.PENDING);
       });
     });
+
+    test('stores global media attachment on all queue items', async () => {
+      const media = {
+        dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+        filename: 'test.png',
+        mimeType: 'image/png',
+        size: 120
+      };
+      await queue.initialize(makeContacts(2), 'Hi with image', media);
+      queue.getItems().forEach((item) => {
+        expect(item.media).toEqual(media);
+        expect(item.media.filename).toBe('test.png');
+      });
+    });
+
+    test('preserves contact-level media override over global media', async () => {
+      const globalMedia = { filename: 'global.png' };
+      const contactMedia = { filename: 'contact.png' };
+      const contacts = [
+        { phone: '+15550001111', variables: {}, media: contactMedia },
+        { phone: '+15550002222', variables: {} },
+      ];
+      await queue.initialize(contacts, 'Hi', globalMedia);
+      const items = queue.getItems();
+      expect(items[0].media).toEqual(contactMedia);
+      expect(items[1].media).toEqual(globalMedia);
+    });
   });
 
   // ── getNext() ─────────────────────────────────────────────────────────

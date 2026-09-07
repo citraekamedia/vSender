@@ -65,6 +65,23 @@ describe('renderTemplate()', () => {
       'Hi Dave,\n\nYour order is ready.'
     );
   });
+
+  test('replaces variables with spaces like {{Contcat Name}} or {{Contact Name}}', () => {
+    expect(renderTemplate('Hello {{Contcat Name}}!', { 'Contcat Name': 'Shafee' })).toBe('Hello Shafee!');
+    expect(renderTemplate('Hello {{Contact Name}}!', { 'Contact Name': 'John Doe' })).toBe('Hello John Doe!');
+    expect(renderTemplate('Hi {{First Name}} {{Last Name}}!', { 'First Name': 'Alice', 'Last Name': 'Smith' })).toBe('Hi Alice Smith!');
+  });
+
+  test('resolves variables case-insensitively and with space/underscore tolerance', () => {
+    expect(renderTemplate('Hello {{contcat name}}!', { 'Contcat Name': 'Shafee' })).toBe('Hello Shafee!');
+    expect(renderTemplate('Hello {{  Contact Name  }}!', { 'Contact Name': 'Shafee' })).toBe('Hello Shafee!');
+    expect(renderTemplate('Hello {{contact_name}}!', { 'Contact Name': 'Shafee' })).toBe('Hello Shafee!');
+  });
+
+  test('handles fallback with spaces in variable and fallback value', () => {
+    expect(renderTemplate('Hello {{Contcat Name|Valued Customer}}!', {})).toBe('Hello Valued Customer!');
+    expect(renderTemplate('Hello {{ First Name | Dear Friend }}!', {})).toBe('Hello Dear Friend!');
+  });
 });
 
 // ─── extractVariables ─────────────────────────────────────────────────────
@@ -93,6 +110,12 @@ describe('extractVariables()', () => {
   test('handles variables with fallback syntax', () => {
     const vars = extractVariables('Hi {{name|Friend}} from {{city|Unknown}}');
     expect(vars).toEqual(expect.arrayContaining(['name', 'city']));
+  });
+
+  test('extracts variables with spaces like {{Contcat Name}}', () => {
+    const vars = extractVariables('Hi {{Contcat Name}}, welcome to {{Company Name|Our Team}}');
+    expect(vars).toEqual(expect.arrayContaining(['Contcat Name', 'Company Name']));
+    expect(vars).toHaveLength(2);
   });
 });
 

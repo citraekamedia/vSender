@@ -6,6 +6,7 @@ let parsedData = null;
 let fieldMapping = { phone: '' };
 let validationResult = null;
 let currentDatasetId = null; // currently loaded dataset ID
+let attachedImage = null; // { dataUrl, filename, mimeType, size }
 
 const InputMode = { FILE: 'file', MANUAL_ROWS: 'manual_rows' };
 const inputMode = InputMode.FILE;
@@ -14,10 +15,12 @@ const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => document.querySelectorAll(sel);
 
 document.addEventListener('DOMContentLoaded', async () => {
+  initVersionDisplay();
   document.documentElement.dataset.viewMode = await detectViewMode();
   initStickyLayout();
   initTabs();
   initUpload();
+  initImageUpload();
   initMapping();
   initMessage();
   initDelay();
@@ -30,6 +33,18 @@ document.addEventListener('DOMContentLoaded', async () => {
   startPolling();
   initMessageListener();
 });
+
+function initVersionDisplay() {
+  try {
+    const manifest = chrome.runtime?.getManifest?.();
+    if (manifest?.version) {
+      const versionEl = $('.header-version');
+      if (versionEl) versionEl.textContent = `v${manifest.version}`;
+      const aboutEl = $('.about-card .about-text');
+      if (aboutEl) aboutEl.textContent = `vSender v${manifest.version}`;
+    }
+  } catch {}
+}
 
 function initMessageListener() {
   chrome.runtime.onMessage.addListener((message) => {
@@ -252,6 +267,7 @@ function resetFileState() {
   $('#fileInput').value = '';
   $('#variableMappings').innerHTML = '';
   $('#phoneColumn').innerHTML = '';
+  resetImageState();
   updateValidationState();
   updatePreview();
   updateStepVisibility();
@@ -422,6 +438,113 @@ function updateFieldMapping() {
   updateTemplateVarTags();
 }
 
+function initImageUpload() {
+  const zone = $('#imageUploadZone');
+  const input = $('#imageInput');
+  const removeBtn = $('#btnRemoveImage');
+
+  if (zone && input) {
+    zone.addEventListener('click', () => input.click());
+    zone.addEventListener('dragover', (e) => {
+      e.preventDefault();
+      zone.classList.add('media-upload-zone--dragover');
+    });
+    zone.addEventListener('dragleave', () => zone.classList.remove('media-upload-zone--dragover'));
+    zone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      zone.classList.remove('media-upload-zone--dragover');
+      const file = e.dataTransfer.files[0];
+      if (file) void handleImageFile(file);
+    });
+    input.addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (file) void handleImageFile(file);
+    });
+  }
+
+  if (removeBtn) {
+    removeBtn.addEventListener('click', () => resetImageState());
+  }
+}
+
+function handleImageFile(file) {
+  if (!file) return;
+
+  const validTypes = ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'image/gif'];
+  const ext = file.name.split('.').pop().toLowerCase();
+  const validExts = ['png', 'jpg', 'jpeg', 'webp', 'gif'];
+
+  if (!validTypes.includes(file.type) && !validExts.includes(ext)) {
+    showToast('Unsupported image format. Please use PNG, JPG, WEBP, or GIF.', 'error');
+    return;
+  }
+
+  const MAX_SIZE = 5 * 1024 * 1024; // 5MB
+  if (file.size > MAX_SIZE) {
+    showToast('Image size exceeds 5MB limit. Please choose a smaller image.', 'error');
+    return;
+  }
+
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    attachedImage = {
+      dataUrl: e.target.result,
+      filename: file.name,
+      mimeType: file.type || 'image/png',
+      size: file.size
+    };
+    displayImagePreview();
+    updatePreview();
+    updateStepVisibility();
+    showToast(`Image attached: ${file.name}`, 'success', 2000);
+  };
+  reader.onerror = () => {
+    showToast('Failed to read image file.', 'error');
+  };
+  reader.readAsDataURL(file);
+}
+
+function displayImagePreview() {
+  const zone = $('#imageUploadZone');
+  const card = $('#imagePreviewCard');
+  const img = $('#imagePreviewImg');
+  const name = $('#imagePreviewName');
+  const size = $('#imagePreviewSize');
+
+  if (attachedImage) {
+    if (zone) zone.style.display = 'none';
+    if (card) card.style.display = 'flex';
+    if (img) img.src = attachedImage.dataUrl;
+    if (name) name.textContent = attachedImage.filename;
+    if (size) size.textContent = formatBytes(attachedImage.size);
+    if ($('#templateEditorLabel')) $('#templateEditorLabel').textContent = 'Caption Template (Optional)';
+    if ($('#templateEditorHint')) $('#templateEditorHint').textContent = 'Personalized caption for your image. Leave blank to send image without caption.';
+  } else {
+    if (zone) zone.style.display = 'flex';
+    if (card) card.style.display = 'none';
+    if (img) img.src = '';
+    const input = $('#imageInput');
+    if (input) input.value = '';
+    if ($('#templateEditorLabel')) $('#templateEditorLabel').textContent = 'Message Template';
+    if ($('#templateEditorHint')) $('#templateEditorHint').textContent = 'Use {{variable}} for personalization. Add fallback with {{variable|default}}.';
+  }
+}
+
+function resetImageState() {
+  attachedImage = null;
+  displayImagePreview();
+  updatePreview();
+  updateStepVisibility();
+}
+
+function formatBytes(bytes) {
+  if (bytes === 0) return '0 B';
+  const k = 1024;
+  const sizes = ['B', 'KB', 'MB'];
+  const i = Math.floor(Math.log(bytes) / Math.log(k));
+  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
+}
+
 function initMessage() {
   $('#messageTemplate').addEventListener('input', () => {
     updatePreview();
@@ -566,15 +689,40 @@ function emptyValidationResult() {
 function updatePreview() {
   const previewBox = $('#previewBox');
   const previewContent = $('#previewContent');
+  const previewImageContainer = $('#previewImageContainer');
+  const previewBoxImg = $('#previewBoxImg');
+  const previewImageBadge = $('#previewImageBadge');
 
   const template = $('#messageTemplate').value;
-  if (!template) {
+
+  if (!template && !attachedImage) {
     previewBox.style.display = 'none';
     return;
   }
 
-  const sampleVariables = validationResult?.contacts?.[0]?.variables || buildSampleVariablesFromFile();
-  previewContent.textContent = renderTemplate(template, sampleVariables);
+  if (attachedImage) {
+    if (previewImageContainer) previewImageContainer.style.display = 'flex';
+    if (previewBoxImg) previewBoxImg.src = attachedImage.dataUrl;
+    if (previewImageBadge) previewImageBadge.textContent = `Attached: ${attachedImage.filename} (${formatBytes(attachedImage.size)})`;
+  } else {
+    if (previewImageContainer) previewImageContainer.style.display = 'none';
+  }
+
+  if (template) {
+    const sampleVariables = validationResult?.contacts?.[0]?.variables || buildSampleVariablesFromFile();
+    previewContent.textContent = renderTemplate(template, sampleVariables);
+    previewContent.style.fontStyle = 'normal';
+    previewContent.style.color = 'var(--text-primary)';
+    previewContent.style.display = 'block';
+  } else if (attachedImage) {
+    previewContent.textContent = '(No text caption — image only)';
+    previewContent.style.fontStyle = 'italic';
+    previewContent.style.color = 'var(--text-muted)';
+    previewContent.style.display = 'block';
+  } else {
+    previewContent.style.display = 'none';
+  }
+
   previewBox.style.display = 'block';
 }
 
@@ -592,16 +740,18 @@ function buildSampleVariablesFromFile() {
 function updateStepVisibility() {
   const hasContacts = (validationResult?.contacts?.length || 0) > 0;
   const hasTemplate = $('#messageTemplate').value.trim().length > 0;
+  const hasImage = !!attachedImage;
+  const hasContent = hasTemplate || hasImage;
 
   const showMapping = !!parsedData;
   const showMessage = parsedData && (fieldMapping.phone || parsedData.rows.length === 0);
-  const showPostMessageSteps = showMessage && hasTemplate;
+  const showPostMessageSteps = showMessage && hasContent;
 
   $('#stepMapping').style.display = showMapping ? 'block' : 'none';
   $('#stepMessage').style.display = showMessage ? 'block' : 'none';
   $('#stepDelay').style.display = showPostMessageSteps ? 'block' : 'none';
   $('#launchSection').style.display = showPostMessageSteps ? 'block' : 'none';
-  $('#btnStart').disabled = !(hasContacts && hasTemplate);
+  $('#btnStart').disabled = !(hasContacts && hasContent);
 
   updateLaunchSummary();
 }
@@ -621,6 +771,7 @@ function updateLaunchSummary() {
 
   const lines = [
     `📤 ${validContacts} uploaded contacts will receive messages`,
+    ...(attachedImage ? [`🖼 Attached Image: ${attachedImage.filename} (${formatBytes(attachedImage.size)})`] : []),
     `⏱ ~${delay}s delay between messages`,
     `🛡 Session cap: ${sessionCap} messages`,
     `🌍 Default country code: ${getDefaultCountryCode() || 'none'}`,
@@ -697,8 +848,8 @@ async function startSending() {
   }
 
   const messageTemplate = $('#messageTemplate').value.trim();
-  if (!messageTemplate) {
-    showToast('Please enter a message template.', 'error');
+  if (!messageTemplate && !attachedImage) {
+    showToast('Please enter a message template or attach an image.', 'error');
     return;
   }
 
@@ -734,6 +885,7 @@ async function startSending() {
     payload: {
       contacts: validationResult.contacts,
       messageTemplate,
+      media: attachedImage || null,
       scheduledAt
     }
   }).catch(err => ({ success: false, error: err.message }));
@@ -774,7 +926,7 @@ function startPolling() {
 
 async function fetchStatus() {
   try {
-    const response = await chrome.runtime.sendMessage({ type: 'GET_STATUS' });
+    const response = await chrome.runtime.sendMessage({ type: 'GET_STATUS' }).catch(() => null);
     if (!response) return;
 
     const { stats, queue: q, logs } = response;
@@ -801,7 +953,7 @@ async function fetchStatus() {
 
 async function loadExistingStatus() {
   try {
-    const response = await chrome.runtime.sendMessage({ type: 'GET_STATUS' });
+    const response = await chrome.runtime.sendMessage({ type: 'GET_STATUS' }).catch(() => null);
     if (response?.stats?.total > 0) {
       updateProgressUI(response.stats, response.queue);
       updateLogsUI(response.logs);
@@ -905,6 +1057,19 @@ function initSettings() {
     showToast('Settings saved!', 'success', 2500);
   });
 
+  const reloadBtn = $('#btnReloadExtension');
+  if (reloadBtn) {
+    reloadBtn.addEventListener('click', async () => {
+      reloadBtn.disabled = true;
+      reloadBtn.textContent = 'Reloading & Refreshing...';
+      try {
+        await chrome.runtime.sendMessage({ type: 'RELOAD_EXTENSION' }).catch(() => null);
+      } catch {}
+      showToast('Extension reloaded and WhatsApp refreshed!', 'success', 3000);
+      setTimeout(() => window.close(), 600);
+    });
+  }
+
   $('#btnClearAll').addEventListener('click', async () => {
     showConfirmToast(
       'Clear all data including queue, logs, and settings?',
@@ -919,7 +1084,7 @@ function initSettings() {
 
 async function loadSettingsUI() {
   try {
-    const response = await chrome.runtime.sendMessage({ type: 'GET_SETTINGS' });
+    const response = await chrome.runtime.sendMessage({ type: 'GET_SETTINGS' }).catch(() => null);
     if (!response?.settings) return;
 
     const settings = response.settings;

@@ -32,7 +32,13 @@ export default [
         location: 'readonly',
         Blob: 'readonly',
         URL: 'readonly',
-        requestAnimationFrame: 'readonly'
+        requestAnimationFrame: 'readonly',
+        atob: 'readonly',
+        File: 'readonly',
+        DataTransfer: 'readonly',
+        ClipboardEvent: 'readonly',
+        MouseEvent: 'readonly',
+        PointerEvent: 'readonly'
       }
     },
     rules: {

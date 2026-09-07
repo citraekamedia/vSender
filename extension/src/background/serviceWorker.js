@@ -5,7 +5,7 @@
  * Chat opening and message sending are split so navigation/reload does
  * not destroy the active send attempt.
  *
- * v1.1.0 — production build
+ * v1.2.6 — production build
  */
 
 // Set to true only during local development
@@ -155,6 +155,51 @@ function sanitizeCountryCode(value) {
   return String(value || '').replace(/\D/g, '');
 }
 
+function resolveVariable(varName, variables = {}) {
+  if (!varName || !variables || typeof variables !== 'object') return undefined;
+
+  const raw = String(varName);
+  if (variables[raw] !== undefined && variables[raw] !== null) {
+    return variables[raw];
+  }
+
+  const trimmed = raw.trim();
+  if (variables[trimmed] !== undefined && variables[trimmed] !== null) {
+    return variables[trimmed];
+  }
+
+  const lowerTrimmed = trimmed.toLowerCase();
+  for (const [key, val] of Object.entries(variables)) {
+    if (key.trim().toLowerCase() === lowerTrimmed && val !== undefined && val !== null) {
+      return val;
+    }
+  }
+
+  const normKey = lowerTrimmed.replace(/[\s_\-]+/g, '');
+  for (const [key, val] of Object.entries(variables)) {
+    const kNorm = key.trim().toLowerCase().replace(/[\s_\-]+/g, '');
+    if (kNorm === normKey && val !== undefined && val !== null) {
+      return val;
+    }
+  }
+
+  return undefined;
+}
+
+function renderTemplateMessage(template, variables = {}) {
+  if (!template) return '';
+  return String(template).replace(/\{\{\s*([^{}|]+?)\s*(?:\|\s*([^}]*?)\s*)?\}\}/g, (match, varName, fallback) => {
+    const value = resolveVariable(varName, variables);
+    if (value !== undefined && value !== null && value !== '') {
+      return String(value);
+    }
+    if (fallback !== undefined) {
+      return fallback;
+    }
+    return '';
+  });
+}
+
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
@@ -238,7 +283,8 @@ function getQueueSnapshot() {
     status: item.status,
     attempts: item.attempts,
     error: item.error,
-    sentAt: item.sentAt
+    sentAt: item.sentAt,
+    hasMedia: !!item.media
   }));
 }
 
@@ -333,48 +379,28 @@ async function waitForWhatsAppReady(tabId, timeout = 30000) {
 }
 
 async function openChatForItem(tabId, phone) {
-  const digits = String(phone || '').replace(/\D/g, '');
-  const targetUrl = `https://web.whatsapp.com/send?phone=${encodeURIComponent(digits)}`;
-  log('info', 'ChatNavigation', `Opening chat for ${digits} via direct navigation`, { targetUrl });
-
-  // Always use direct URL navigation — works for saved contacts AND manual/unsaved numbers
-  await chrome.tabs.update(tabId, { url: targetUrl });
-
-  // Give Chrome a moment to register the navigation
-  await sleep(1500);
-
-  // Wait for the tab to finish loading — abort immediately if STOP is pressed
-  const loadStart = Date.now();
-  while (Date.now() - loadStart < 20000) {
-    if (queueMeta.isStopped) {
-      return { success: false, stage: 'open', error: 'Queue stopped by user', stopped: true };
-    }
-    const tab = await chrome.tabs.get(tabId).catch(() => null);
-    if (!tab) {
-      return { success: false, stage: 'open', error: 'WhatsApp tab was closed during navigation' };
-    }
-    if (tab.status === 'complete') break;
-    await sleep(500);
+  if (queueMeta.isStopped) {
+    return { success: false, stage: 'open', error: 'Queue stopped by user', stopped: true };
   }
 
-  // Wait for WhatsApp's app to be interactive
-  const readyResult = await waitForWhatsAppReady(tabId, 30000);
+  const digits = String(phone || '').replace(/\D/g, '');
+  log('info', 'ChatNavigation', `Opening chat for ${digits} via in-page automation`);
+
+  // Ensure WhatsApp Web tab is ready
+  const readyResult = await waitForWhatsAppReady(tabId, 20000);
   if (!readyResult.ready) {
-    log('warn', 'ChatReady', `WhatsApp not ready after navigation for ${digits}`, { error: readyResult.error });
+    log('warn', 'ChatReady', `WhatsApp not ready before opening chat for ${digits}`, { error: readyResult.error });
     return {
       success: false,
       stage: 'open',
-      error: readyResult.error || 'WhatsApp did not become ready after navigation'
+      error: readyResult.error || 'WhatsApp is not ready'
     };
   }
 
-  // Extra stabilization: React needs time to fully mount the chat panel
-  await sleep(3500);
-
-  // Confirm the chat panel is ready (and check for invalid-number popup)
+  // Ask content script to open the chat in-page without reloading
   const openResult = await sendMessageToContentScript(tabId, {
     type: 'OPEN_CHAT',
-    payload: { phone: digits, afterNavigation: true }
+    payload: { phone: digits }
   });
 
   if (openResult.success) {
@@ -388,7 +414,7 @@ async function openChatForItem(tabId, phone) {
   return {
     success: false,
     stage: 'open',
-    error: openResult.error || 'Target chat did not become ready after navigation'
+    error: openResult.error || 'Failed to open chat for contact'
   };
 }
 
@@ -404,7 +430,9 @@ async function sendCurrentChatMessage(tabId, item) {
     type: 'SEND_IN_CURRENT_CHAT',
     payload: {
       text: item.message,
-      humanTyping: settings.humanTyping
+      media: item.media || null,
+      humanTyping: settings.humanTyping,
+      expectedPhone: item.phone
     }
   });
 
@@ -419,118 +447,123 @@ async function sendCurrentChatMessage(tabId, item) {
   };
 }
 
+let queueLock = false;
 async function processQueue() {
-  if (isProcessing || queueMeta.isPaused || queueMeta.isStopped) return;
+  if (queueLock || isProcessing || queueMeta.isPaused || queueMeta.isStopped) return;
 
   if (queueMeta.scheduledAt && queueMeta.scheduledAt > Date.now()) {
     log('info', 'Queue', 'Queue is scheduled for the future. processQueue() aborted.');
     return;
   }
 
+  queueLock = true;
   isProcessing = true;
   log('info', 'Queue', 'Starting queue processing');
   await ensureKeepAlive();
   broadcastStatus();
 
-  while (!queueMeta.isPaused && !queueMeta.isStopped) {
-    if (queueMeta.sessionSentCount >= settings.sessionCap) {
-      // Pause and notify the user — they must explicitly resume
-      queueMeta.isPaused = true;
-      await saveQueue();
-      log('warn', 'RateLimiter',
-        `Session cap of ${settings.sessionCap} reached. Sending paused. ` +
-        'Press Resume after a break to continue.');
-      broadcastStatus();
-      break;
-    }
-
-    const item = getNextItem();
-    if (!item) {
-      log('info', 'Queue', 'No more items to process');
-      break;
-    }
-
-    let waTab = await findWhatsAppTab();
-    if (!waTab) {
-      log('info', 'System', 'WhatsApp tab not found. Opening a new tab automatically...');
-      waTab = await chrome.tabs.create({ url: 'https://web.whatsapp.com/' });
-      // Give basic loading time; waitForWhatsAppReady will handle the rest
-      await sleep(5000);
-    }
-
-    contentScriptTabId = waTab.id;
-
-    const readyCheck = await waitForWhatsAppReady(waTab.id, 45000);
-    if (!readyCheck.ready) {
-      if (queueMeta.isStopped) {
-        // User pressed STOP — break cleanly without pausing or logging an error
+  try {
+    while (!queueMeta.isPaused && !queueMeta.isStopped) {
+      if (queueMeta.sessionSentCount >= settings.sessionCap) {
+        // Pause and notify the user — they must explicitly resume
+        queueMeta.isPaused = true;
+        await saveQueue();
+        log('warn', 'RateLimiter',
+          `Session cap of ${settings.sessionCap} reached. Sending paused. ` +
+          'Press Resume after a break to continue.');
+        broadcastStatus();
         break;
       }
-      log('error', 'Queue', 'WhatsApp Web is not ready. Please ensure you are logged in.', { error: readyCheck.error });
-      queueMeta.isPaused = true;
+
+      const item = getNextItem();
+      if (!item) {
+        log('info', 'Queue', 'No more items to process');
+        break;
+      }
+
+      let waTab = await findWhatsAppTab();
+      if (!waTab) {
+        log('info', 'System', 'WhatsApp tab not found. Opening a new tab automatically...');
+        waTab = await chrome.tabs.create({ url: 'https://web.whatsapp.com/' });
+        // Give basic loading time; waitForWhatsAppReady will handle the rest
+        await sleep(5000);
+      }
+
+      contentScriptTabId = waTab.id;
+
+      const readyCheck = await waitForWhatsAppReady(waTab.id, 45000);
+      if (!readyCheck.ready) {
+        if (queueMeta.isStopped) {
+          // User pressed STOP — break cleanly without pausing or logging an error
+          break;
+        }
+        log('error', 'Queue', 'WhatsApp Web is not ready. Please ensure you are logged in.', { error: readyCheck.error });
+        queueMeta.isPaused = true;
+        await saveQueue();
+        broadcastStatus();
+        break;
+      }
+
+      item.status = QueueStatus.SENDING;
+      item.attempts++;
+      item.updatedAt = Date.now();
       await saveQueue();
       broadcastStatus();
-      break;
-    }
 
-    item.status = QueueStatus.SENDING;
-    item.attempts++;
-    item.updatedAt = Date.now();
-    await saveQueue();
-    broadcastStatus();
+      const openResult = await openChatForItem(waTab.id, item.phone);
+      let finalResult = openResult;
 
-    const openResult = await openChatForItem(waTab.id, item.phone);
-    let finalResult = openResult;
-
-    if (openResult.success) {
-      finalResult = await sendCurrentChatMessage(waTab.id, item);
-    }
-
-    if (finalResult.success) {
-      item.status = QueueStatus.SENT;
-      item.error = null;
-      item.sentAt = Date.now();
-      queueMeta.sessionSentCount++;
-      log('info', 'Queue', `✓ Sent to ${item.phone}`, { id: item.id });
-    } else if (finalResult.stopped) {
-      // User pressed STOP mid-send — revert to PENDING so the item isn’t wasted
-      item.status = QueueStatus.PENDING;
-      item.attempts = Math.max(0, item.attempts - 1); // undo the attempt count
-      item.error = null;
-      log('info', 'Queue', `■ Stopped mid-send for ${item.phone} — reset to PENDING`, { id: item.id });
-    } else {
-      const stageLabel = finalResult.stage === 'open' ? 'Failed to open chat' : 'Failed to send message';
-      const formattedError = `${stageLabel}: ${finalResult.error}`;
-
-      if (finalResult.permanent || item.attempts >= (item.maxAttempts || 3)) {
-        item.status = QueueStatus.FAILED;
-        item.error = item.attempts >= (item.maxAttempts || 3) && !finalResult.permanent
-          ? `Max attempts reached: ${formattedError}`
-          : formattedError;
-        log('error', finalResult.stage === 'open' ? 'ChatOpen' : 'ChatSend', `✗ Failed ${item.phone}: ${item.error}`, { id: item.id });
-      } else {
-        item.status = QueueStatus.RETRY;
-        item.error = formattedError;
-        log('warn', finalResult.stage === 'open' ? 'ChatOpen' : 'ChatSend', `↻ Retry scheduled for ${item.phone}: ${formattedError}`, { id: item.id });
+      if (openResult.success) {
+        finalResult = await sendCurrentChatMessage(waTab.id, item);
       }
+
+      if (finalResult.success) {
+        item.status = QueueStatus.SENT;
+        item.error = null;
+        item.sentAt = Date.now();
+        queueMeta.sessionSentCount++;
+        log('info', 'Queue', `✓ Sent to ${item.phone}`, { id: item.id });
+      } else if (finalResult.stopped) {
+        // User pressed STOP mid-send — revert to PENDING so the item isn’t wasted
+        item.status = QueueStatus.PENDING;
+        item.attempts = Math.max(0, item.attempts - 1); // undo the attempt count
+        item.error = null;
+        log('info', 'Queue', `■ Stopped mid-send for ${item.phone} — reset to PENDING`, { id: item.id });
+      } else {
+        const stageLabel = finalResult.stage === 'open' ? 'Failed to open chat' : 'Failed to send message';
+        const formattedError = `${stageLabel}: ${finalResult.error}`;
+
+        if (finalResult.permanent || item.attempts >= (item.maxAttempts || 3)) {
+          item.status = QueueStatus.FAILED;
+          item.error = item.attempts >= (item.maxAttempts || 3) && !finalResult.permanent
+            ? `Max attempts reached: ${formattedError}`
+            : formattedError;
+          log('error', finalResult.stage === 'open' ? 'ChatOpen' : 'ChatSend', `✗ Failed ${item.phone}: ${item.error}`, { id: item.id });
+        } else {
+          item.status = QueueStatus.RETRY;
+          item.error = formattedError;
+          log('warn', finalResult.stage === 'open' ? 'ChatOpen' : 'ChatSend', `↻ Retry scheduled for ${item.phone}: ${formattedError}`, { id: item.id });
+        }
+      }
+
+      item.updatedAt = Date.now();
+      await saveQueue();
+      await saveLogs();
+      broadcastStatus();
+
+      if (queueMeta.isPaused || queueMeta.isStopped) break;
+
+      const delay = item.status === QueueStatus.RETRY ? getRetryDelay(item.attempts - 1) : getDelay();
+      log('info', 'RateLimiter', `Waiting ${Math.round(delay / 1000)}s before next message`);
+      await sleepInterruptible(delay); // honours STOP/PAUSE within 500 ms
     }
-
-    item.updatedAt = Date.now();
-    await saveQueue();
-    await saveLogs();
+  } finally {
+    isProcessing = false;
+    queueLock = false;
+    await ensureKeepAlive();
+    log('info', 'Queue', 'Queue processing stopped');
     broadcastStatus();
-
-    if (queueMeta.isPaused || queueMeta.isStopped) break;
-
-    const delay = item.status === QueueStatus.RETRY ? getRetryDelay(item.attempts - 1) : getDelay();
-    log('info', 'RateLimiter', `Waiting ${Math.round(delay / 1000)}s before next message`);
-    await sleepInterruptible(delay); // honours STOP/PAUSE within 500 ms
   }
-
-  isProcessing = false;
-  await ensureKeepAlive();
-  log('info', 'Queue', 'Queue processing stopped');
-  broadcastStatus();
 }
 
 function broadcastStatus() {
@@ -585,7 +618,7 @@ async function handleMessage(message, sender) {
       return { acknowledged: true };
 
     case 'INITIALIZE_QUEUE': {
-      const { contacts, messageTemplate } = message.payload;
+      const { contacts, messageTemplate, media } = message.payload;
       queue = [];
       const seenPhones = new Set();
       let added = 0;
@@ -606,15 +639,7 @@ async function handleMessage(message, sender) {
         if (contact.messageOverride) {
           renderedMessage = String(contact.messageOverride);
         } else {
-          renderedMessage = String(messageTemplate || '').replace(
-            /\{\{(\w+)(?:\|([^}]*))?\}\}/g,
-            (match, varName, fallback) => {
-              const value = contact.variables?.[varName];
-              if (value !== undefined && value !== null && value !== '') return String(value);
-              if (fallback !== undefined) return fallback;
-              return '';
-            }
-          );
+          renderedMessage = renderTemplateMessage(messageTemplate, contact.variables);
         }
 
         queue.push({
@@ -623,6 +648,7 @@ async function handleMessage(message, sender) {
           variables: contact.variables || {},
           messageTemplate: messageTemplate || '',
           message: renderedMessage,
+          media: contact.media || media || null,
           status: QueueStatus.PENDING,
           attempts: 0,
           maxAttempts: 3,
@@ -642,8 +668,18 @@ async function handleMessage(message, sender) {
       };
 
       await saveQueue();
-      log('info', 'Queue', `Queue initialized: ${added} contacts, ${skipped} duplicates skipped`);
+      log('info', 'Queue', `Queue initialized: ${added} contacts, ${skipped} duplicates skipped${media ? ' (with image attachment)' : ''}`);
       return { success: true, stats: { added, skipped, total: queue.length } };
+    }
+
+    case 'RELOAD_EXTENSION': {
+      log('info', 'System', 'Reloading extension and refreshing WhatsApp Web tab...');
+      const waTab = await findWhatsAppTab();
+      if (waTab) {
+        try { await chrome.tabs.reload(waTab.id); } catch {}
+      }
+      setTimeout(() => chrome.runtime.reload(), 300);
+      return { success: true };
     }
 
     case 'START':
@@ -659,7 +695,7 @@ async function handleMessage(message, sender) {
 
     // Atomic alternative: initialise the queue AND start in one round-trip
     case 'START_FRESH': {
-      const { contacts, messageTemplate, scheduledAt } = message.payload;
+      const { contacts, messageTemplate, media, scheduledAt } = message.payload;
       queue = [];
       const seenPhones = new Set();
       let added = 0, skipped = 0;
@@ -673,15 +709,7 @@ async function handleMessage(message, sender) {
         if (contact.messageOverride) {
           renderedMessage = String(contact.messageOverride);
         } else {
-          renderedMessage = String(messageTemplate || '').replace(
-            /\{\{(\w+)(?:\|([^}]*))?\}\}/g,
-            (match, varName, fallback) => {
-              const value = contact.variables?.[varName];
-              if (value !== undefined && value !== null && value !== '') return String(value);
-              if (fallback !== undefined) return fallback;
-              return '';
-            }
-          );
+          renderedMessage = renderTemplateMessage(messageTemplate, contact.variables);
         }
 
         queue.push({
@@ -690,6 +718,7 @@ async function handleMessage(message, sender) {
           variables: contact.variables || {},
           messageTemplate: messageTemplate || '',
           message: renderedMessage,
+          media: contact.media || media || null,
           status: QueueStatus.PENDING,
           attempts: 0,
           maxAttempts: 3,
@@ -711,9 +740,9 @@ async function handleMessage(message, sender) {
 
       if (actualScheduledAt) {
         chrome.alarms.create('WA_BULK_SCHEDULE', { when: actualScheduledAt });
-        log('info', 'Queue', `Queue initialized and scheduled for ${new Date(actualScheduledAt).toLocaleString()}: ${added} contacts`);
+        log('info', 'Queue', `Queue initialized and scheduled for ${new Date(actualScheduledAt).toLocaleString()}: ${added} contacts${media ? ' (with image)' : ''}`);
       } else {
-        log('info', 'Queue', `Queue initialized and started: ${added} contacts, ${skipped} duplicates skipped`);
+        log('info', 'Queue', `Queue initialized and started: ${added} contacts, ${skipped} duplicates skipped${media ? ' (with image)' : ''}`);
         void processQueue();
       }
       return { success: true, stats: { added, skipped, total: queue.length } };
