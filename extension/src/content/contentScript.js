@@ -56,8 +56,8 @@ if (!isExtensionValid()) {
     chatContactName: '[data-testid="conversation-info-header-chat-title"], #main header span[dir="auto"][title]',
     attachButton: '[data-testid="attach-menu-plus"], [data-testid="conversation-clip"], footer [data-icon="plus"], footer [data-icon="attach-menu-plus"], footer button[aria-label="Attach"], footer [data-testid="clip"]',
     mediaFileInput: 'input[type="file"][accept*="image"], input[type="file"]',
-    mediaPreview: '[data-testid="drawer-middle"], [data-testid="media-caption-input-container"], [data-testid="media-viewer-modal"], div[role="region"][aria-label*="Preview" i], div[data-animate-media-viewer="true"]',
-    mediaCaptionInput: '[data-testid="media-caption-input-container"] [contenteditable="true"], [data-testid="drawer-middle"] [contenteditable="true"], div[data-animate-media-viewer="true"] [contenteditable="true"], div[role="region"][aria-label*="Preview" i] [contenteditable="true"], div[contenteditable="true"][aria-label*="caption" i], div[contenteditable="true"][aria-label*="Add a caption" i]',
+    mediaPreview: '[data-testid="media-caption-input-container"], [data-testid="media-viewer-modal"], div[data-animate-media-viewer="true"], div[role="dialog"]:has([data-testid="media-caption-input-container"])',
+    mediaCaptionInput: '[data-testid="media-caption-input-container"] [contenteditable="true"], [data-testid="media-caption-input-container"] [role="textbox"], div[contenteditable="true"][aria-label*="caption" i], div[contenteditable="true"][aria-label*="Add a caption" i]',
     mediaSendButton: '[data-testid="send"], [data-testid="compose-btn-send"], span[data-icon="send"], div[role="button"][aria-label="Send"], button[aria-label="Send"], [data-testid="media-preview-send"]',
 
     // State detection – fallbacks are critical for WA Business
@@ -810,36 +810,69 @@ if (!isExtensionValid()) {
     el.dispatchEvent(new KeyboardEvent('keyup', enterOpts));
   }
 
-  function getMediaModalContainer() {
-    const selectors = [
-      '[data-testid="drawer-middle"]',
-      '[data-testid="media-caption-input-container"]',
-      '[data-testid="media-viewer-modal"]',
-      'div[data-animate-media-viewer="true"]',
-      'div[role="region"][aria-label*="Preview" i]',
-      'div[role="dialog"]:has([data-testid="media-caption-input-container"])',
-      'div:has(span[data-icon="media-editor-crop"])'
-    ];
-    for (const sel of selectors) {
-      try {
-        const el = document.querySelector(sel);
-        if (el && el.isConnected) {
-          const rect = el.getBoundingClientRect();
-          if (rect.width > 0 && rect.height > 0) {
-            return el;
-          }
-        }
-      } catch {}
+  function isMediaModalActive() {
+    // 1. Caption input container or contenteditable caption element (unique to media preview)
+    const captionContainer = document.querySelector('[data-testid="media-caption-input-container"]');
+    if (captionContainer && captionContainer.isConnected) {
+      const rect = captionContainer.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return true;
     }
-    return null;
+
+    const captionInput = document.querySelector('div[contenteditable="true"][aria-label*="caption" i], div[contenteditable="true"][aria-label*="Add a caption" i]');
+    if (captionInput && captionInput.isConnected) {
+      const rect = captionInput.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return true;
+    }
+
+    // 2. Media editor tools (crop, draw, undo) which only exist in the media modal
+    const editorTool = document.querySelector('span[data-icon="media-editor-crop"], span[data-icon="crop"], span[data-icon="media-draw-tool"], span[data-icon="media-undo"]');
+    if (editorTool && editorTool.isConnected) {
+      const rect = editorTool.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return true;
+    }
+
+    // 3. Media viewer modal or animated container
+    const mediaModal = document.querySelector('[data-testid="media-viewer-modal"], div[data-animate-media-viewer="true"]');
+    if (mediaModal && mediaModal.isConnected) {
+      const rect = mediaModal.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return true;
+    }
+
+    // 4. Send button specifically for media preview
+    const mediaSend = document.querySelector('[data-testid="media-preview-send"]');
+    if (mediaSend && mediaSend.isConnected) {
+      const rect = mediaSend.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return true;
+    }
+
+    return false;
   }
 
-  function isMediaModalActive() {
-    return !!getMediaModalContainer();
+  function getMediaModalContainer() {
+    const anchor = document.querySelector('[data-testid="media-caption-input-container"]')
+      || document.querySelector('div[contenteditable="true"][aria-label*="caption" i]')
+      || document.querySelector('span[data-icon="media-editor-crop"]')
+      || document.querySelector('[data-testid="media-viewer-modal"]')
+      || document.querySelector('div[data-animate-media-viewer="true"]');
+
+    if (!anchor || !anchor.isConnected) return null;
+
+    const rect = anchor.getBoundingClientRect();
+    if (rect.width <= 0 && rect.height <= 0) return null;
+
+    let cur = anchor;
+    let modalWrapper = anchor;
+    while (cur && cur !== document.body && cur.id !== 'main') {
+      if (cur.getAttribute('role') === 'dialog' || cur.dataset?.animateMediaViewer === 'true' || cur.getAttribute('data-testid') === 'media-viewer-modal') {
+        return cur;
+      }
+      modalWrapper = cur;
+      cur = cur.parentElement;
+    }
+    return modalWrapper;
   }
 
   function findMediaSendButton() {
-    const container = getMediaModalContainer();
     const selectors = [
       '[data-testid="send"]',
       '[data-testid="compose-btn-send"]',
@@ -857,6 +890,7 @@ if (!isExtensionValid()) {
     ];
 
     // 1. Search inside active media preview container first
+    const container = getMediaModalContainer();
     if (container) {
       for (const sel of selectors) {
         try {
@@ -877,7 +911,7 @@ if (!isExtensionValid()) {
       const el = all[i];
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
-        if (!el.closest('#main footer')) {
+        if (!el.closest('#main footer') && !el.closest('footer')) {
           return el;
         }
       }
