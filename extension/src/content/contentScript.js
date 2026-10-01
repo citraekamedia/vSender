@@ -810,74 +810,80 @@ if (!isExtensionValid()) {
     el.dispatchEvent(new KeyboardEvent('keyup', enterOpts));
   }
 
-  function isMediaModalActive() {
-    const captionContainer = document.querySelector('[data-testid="media-caption-input-container"]');
-    if (captionContainer && captionContainer.isConnected) {
-      const rect = captionContainer.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) return true;
-    }
-
-    const sendButtons = document.querySelectorAll('[data-testid="send"], [data-testid="media-preview-send"], span[data-icon="send"], span[data-icon="wds-ic-send-filled"]');
-    for (const btn of sendButtons) {
-      if (!btn.closest('footer') && btn.isConnected) {
-        const rect = btn.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) return true;
-      }
-    }
-
-    return false;
-  }
-
-  function findMediaSendButton() {
-    // 1. Search inside media preview containers first
-    const containers = [
-      document.querySelector('[data-testid="drawer-middle"]'),
-      document.querySelector('[data-testid="media-caption-input-container"]')?.parentElement,
-      document.querySelector('div[role="region"][aria-label*="Preview" i]'),
-      document.querySelector('div[role="dialog"]'),
-      document.querySelector('div[data-animate-media-viewer="true"]')
-    ].filter(Boolean);
-
+  function getMediaModalContainer() {
     const selectors = [
-      '[data-testid="send"]',
-      '[data-testid="compose-btn-send"]',
-      '[data-testid="media-preview-send"]',
-      'span[data-icon="send"]',
-      'span[data-icon="send-light"]',
-      'span[data-icon="wds-ic-send-filled"]',
-      'span[data-icon="wds-ic-send-outline"]',
-      'span[data-icon*="send"]',
-      'div[role="button"][aria-label="Send"]',
-      'button[aria-label="Send"]',
-      'div[role="button"]:has(span[data-icon*="send"])',
-      'div[data-tab="11"]'
+      '[data-testid="drawer-middle"]',
+      '[data-testid="media-caption-input-container"]',
+      '[data-testid="media-viewer-modal"]',
+      'div[data-animate-media-viewer="true"]',
+      'div[role="region"][aria-label*="Preview" i]',
+      'div[role="dialog"]:has([data-testid="media-caption-input-container"])',
+      'div:has(span[data-icon="media-editor-crop"])'
     ];
-
-    for (const container of containers) {
-      for (const sel of selectors) {
-        const found = container.querySelectorAll(sel);
-        for (const el of found) {
+    for (const sel of selectors) {
+      try {
+        const el = document.querySelector(sel);
+        if (el && el.isConnected) {
           const rect = el.getBoundingClientRect();
           if (rect.width > 0 && rect.height > 0) {
             return el;
           }
         }
+      } catch {}
+    }
+    return null;
+  }
+
+  function isMediaModalActive() {
+    return !!getMediaModalContainer();
+  }
+
+  function findMediaSendButton() {
+    const container = getMediaModalContainer();
+    const selectors = [
+      '[data-testid="send"]',
+      '[data-testid="compose-btn-send"]',
+      '[data-testid="media-preview-send"]',
+      'div[role="button"][aria-label="Send"]',
+      'button[aria-label="Send"]',
+      'span[data-icon="send"]',
+      'span[data-icon="send-light"]',
+      'span[data-icon="wds-ic-send-filled"]',
+      'span[data-icon="wds-ic-send-outline"]',
+      'span[data-icon*="send"]',
+      'div[role="button"]:has(span[data-icon*="send"])',
+      'button:has(span[data-icon*="send"])',
+      'div[data-tab="11"]'
+    ];
+
+    // 1. Search inside active media preview container first
+    if (container) {
+      for (const sel of selectors) {
+        try {
+          const found = container.querySelectorAll(sel);
+          for (const el of found) {
+            const rect = el.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) {
+              return el;
+            }
+          }
+        } catch {}
       }
     }
 
-    // 2. Global search: pick the last visible send button outside main footer
+    // 2. Global search: pick the last visible send button strictly outside #main footer
     const all = document.querySelectorAll(selectors.join(','));
     for (let i = all.length - 1; i >= 0; i--) {
       const el = all[i];
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
-        if (!el.closest('footer:not([data-testid="drawer-middle"] footer)')) {
+        if (!el.closest('#main footer')) {
           return el;
         }
       }
     }
 
-    return all.length > 0 ? all[all.length - 1] : null;
+    return null;
   }
 
   async function sendMediaMessage(media, caption = '', humanTyping = false) {
@@ -961,55 +967,54 @@ if (!isExtensionValid()) {
       }
     }
 
-    // 4. Dispatch send (single action only)
+    // 4. Dispatch send action
     dbg('Dispatching media send action');
     const mediaSendBtn = findMediaSendButton();
+    let sendDispatched = false;
+
     if (mediaSendBtn) {
       const sendTarget = mediaSendBtn.closest('button')
         || mediaSendBtn.closest('[role="button"]')
         || mediaSendBtn.parentElement
         || mediaSendBtn;
-      if (typeof sendTarget.click === 'function') {
-        sendTarget.click();
-      } else {
-        sendTarget.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-      }
+      simulateClick(sendTarget);
+      sendDispatched = true;
     } else if (captionInputEl && captionInputEl.isConnected) {
       captionInputEl.focus();
       triggerEnterKey(captionInputEl);
+      sendDispatched = true;
     }
 
-    // 5. Wait for media modal to dismiss or chat input to become available
-    let modalDismissed = await waitForCondition(() => {
-      return !isMediaModalActive() || !!document.querySelector(WASelectors.messageInput);
-    }, 6000, 300);
+    if (!sendDispatched) {
+      return { success: false, error: 'Could not locate send button or caption input to dispatch media' };
+    }
 
-    // If modal is still lingering after 6s, retry send ONCE
+    // 5. Positively wait for media preview modal to unmount / dismiss
+    // Generous 12s timeout allows WhatsApp to process media and upload
+    let modalDismissed = await waitForCondition(() => !isMediaModalActive(), 12000, 300);
+
+    // If modal is still lingering after 12s, attempt a single fallback send dispatch
     if (!modalDismissed && isMediaModalActive()) {
-      dbg('Modal still active, retrying media send click once');
+      dbg('Modal still active after 12s, trying fallback send click once');
       const retryBtn = findMediaSendButton();
       if (retryBtn) {
         const retryTarget = retryBtn.closest('button') || retryBtn.closest('[role="button"]') || retryBtn;
-        if (typeof retryTarget.click === 'function') {
-          retryTarget.click();
-        } else {
-          retryTarget.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-        }
+        simulateClick(retryTarget);
       } else if (captionInputEl && captionInputEl.isConnected) {
         captionInputEl.focus();
         triggerEnterKey(captionInputEl);
       }
-      modalDismissed = await waitForCondition(() => !isMediaModalActive(), 5000, 300);
+      modalDismissed = await waitForCondition(() => !isMediaModalActive(), 6000, 300);
     }
 
     if (isMediaModalActive()) {
       return { success: false, error: 'Media preview dialog did not close after sending' };
     }
 
-    dbg('Media send completed');
+    dbg('Media send completed successfully');
 
-    // Safety buffer for WhatsApp CDN upload
-    await sleep(2000);
+    // Safety buffer for WhatsApp CDN upload and DOM stabilization
+    await sleep(1500);
 
     return { success: true };
   }

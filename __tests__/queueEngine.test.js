@@ -147,6 +147,44 @@ describe('QueueEngine', () => {
       await queue.updateStatus(item.id, QueueStatus.RETRY, 'timeout');
       expect(queue.getNext()).not.toBeNull();
     });
+
+    test('prioritizes PENDING items over RETRY items', async () => {
+      await queue.initialize(makeContacts(2), 'Hi');
+      const items = queue.getItems();
+      // Contact 1 was attempted and failed to RETRY
+      await queue.updateStatus(items[0].id, QueueStatus.SENDING);
+      await queue.updateStatus(items[0].id, QueueStatus.RETRY, 'temporary failure');
+
+      // Contact 2 is still PENDING
+      const next = queue.getNext();
+      expect(next).not.toBeNull();
+      expect(next.id).toBe(items[1].id);
+      expect(next.status).toBe(QueueStatus.PENDING);
+    });
+
+    test('respects retryAfter cooldown on RETRY items', async () => {
+      await queue.initialize(makeContacts(1), 'Hi');
+      const item = queue.getItems()[0];
+      await queue.updateStatus(item.id, QueueStatus.SENDING);
+      // Mark for retry with a future cooldown (1 hour)
+      await queue.markForRetry(item.id, 'temporary failure', 3600000);
+
+      // Should be null because cooldown has not elapsed
+      expect(queue.getNext()).toBeNull();
+    });
+
+    test('returns RETRY item after cooldown expires', async () => {
+      await queue.initialize(makeContacts(1), 'Hi');
+      const item = queue.getItems()[0];
+      await queue.updateStatus(item.id, QueueStatus.SENDING);
+      // Mark for retry with an expired cooldown (-1000ms)
+      await queue.markForRetry(item.id, 'temporary failure', -1000);
+
+      const next = queue.getNext();
+      expect(next).not.toBeNull();
+      expect(next.id).toBe(item.id);
+      expect(next.status).toBe(QueueStatus.RETRY);
+    });
   });
 
   // ── updateStatus() ────────────────────────────────────────────────────

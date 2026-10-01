@@ -69,7 +69,8 @@ export class QueueEngine {
         error: null,
         createdAt: Date.now(),
         updatedAt: Date.now(),
-        sentAt: null
+        sentAt: null,
+        retryAfter: null
       });
       
       added++;
@@ -87,8 +88,17 @@ export class QueueEngine {
   getNext() {
     if (this.isPaused || this.isStopped) return null;
     
+    // 1. Prioritize any remaining PENDING items first (fair scheduling & anti-ban protection)
+    const pending = this.items.find(item => item.status === QueueStatus.PENDING);
+    if (pending) return pending;
+
+    // 2. If no PENDING items remain, process RETRY items that have attempts remaining
+    // and whose retry backoff time has elapsed
+    const now = Date.now();
     return this.items.find(
-      item => item.status === QueueStatus.PENDING || item.status === QueueStatus.RETRY
+      item => item.status === QueueStatus.RETRY &&
+              item.attempts < item.maxAttempts &&
+              (!item.retryAfter || item.retryAfter <= now)
     ) || null;
   }
 
@@ -141,12 +151,16 @@ export class QueueEngine {
    * Mark item for retry if attempts remain, otherwise fail
    * @param {string} id - Queue item id
    * @param {string} error - Error message
+   * @param {number} [retryDelay=0] - Optional cooldown delay in ms
    */
-  async markForRetry(id, error) {
+  async markForRetry(id, error, retryDelay = 0) {
     const item = this.items.find(i => i.id === id);
     if (!item) return;
 
     if (item.attempts < item.maxAttempts) {
+      if (retryDelay > 0) {
+        item.retryAfter = Date.now() + retryDelay;
+      }
       await this.updateStatus(id, QueueStatus.RETRY, error);
     } else {
       await this.updateStatus(id, QueueStatus.FAILED, `Max attempts reached: ${error}`);

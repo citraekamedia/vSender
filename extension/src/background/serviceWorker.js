@@ -92,6 +92,7 @@ async function loadQueue() {
     for (const item of queue) {
       if (item.status === QueueStatus.SENDING) {
         item.status = QueueStatus.RETRY;
+        item.retryAfter = Date.now();
         item.updatedAt = Date.now();
       }
     }
@@ -273,7 +274,19 @@ function getStats() {
 }
 
 function getNextItem() {
-  return queue.find(item => item.status === QueueStatus.PENDING || item.status === QueueStatus.RETRY) || null;
+  // 1. Prioritize any remaining PENDING items first (fair scheduling & anti-ban protection)
+  const pending = queue.find(item => item.status === QueueStatus.PENDING);
+  if (pending) return pending;
+
+  // 2. If no PENDING items remain, process RETRY items that have attempts remaining
+  // and whose retry backoff time has elapsed
+  const now = Date.now();
+  return queue.find(item => {
+    if (item.status !== QueueStatus.RETRY) return false;
+    if (item.attempts >= (item.maxAttempts || 3)) return false;
+    if (item.retryAfter && item.retryAfter > now) return false;
+    return true;
+  }) || null;
 }
 
 function getQueueSnapshot() {
@@ -542,6 +555,8 @@ async function processQueue() {
         } else {
           item.status = QueueStatus.RETRY;
           item.error = formattedError;
+          const retryBackoff = getRetryDelay(item.attempts - 1);
+          item.retryAfter = Date.now() + retryBackoff;
           log('warn', finalResult.stage === 'open' ? 'ChatOpen' : 'ChatSend', `↻ Retry scheduled for ${item.phone}: ${formattedError}`, { id: item.id });
         }
       }
@@ -655,7 +670,8 @@ async function handleMessage(message, sender) {
           error: null,
           createdAt: Date.now(),
           updatedAt: Date.now(),
-          sentAt: null
+          sentAt: null,
+          retryAfter: null
         });
         added++;
       }
@@ -725,7 +741,8 @@ async function handleMessage(message, sender) {
           error: null,
           createdAt: Date.now(),
           updatedAt: Date.now(),
-          sentAt: null
+          sentAt: null,
+          retryAfter: null
         });
         added++;
       }
