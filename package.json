@@ -1,6 +1,6 @@
 {
   "name": "vsender",
-  "version": "1.2.6",
+  "version": "1.2.7",
   "description": "CI tooling for vSender Chrome Extension",
   "private": true,
   "type": "module",
