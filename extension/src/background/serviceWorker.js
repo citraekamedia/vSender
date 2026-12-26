@@ -1,3 +1,5 @@
+importScripts("onboarding.js");
+
 /**
  * Background Service Worker - Orchestrator
  *
