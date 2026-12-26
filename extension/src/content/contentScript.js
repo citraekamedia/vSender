@@ -5,7 +5,7 @@
  * Chat opening and sending are deliberately separated so background
  * orchestration can survive page reloads.
  *
- * v1.2.7 — production build
+ * v1.2.8 — production build
  */
 
 // Set to true only during local development
@@ -53,7 +53,7 @@ if (!isExtensionValid()) {
     // Attachments & Media — selector order: testid first, then aria-label, avoid over-broad icons
     chatPanel: '#main',
     chatHeader: '[data-testid="conversation-header"], header.pane-chat-header',
-    chatContactName: '[data-testid="conversation-info-header-chat-title"], #main header span[dir="auto"][title]',
+    chatContactName: '#main [data-testid="conversation-info-header-chat-title"], #main header span[dir="auto"][title]',
     attachButton: '[data-testid="attach-menu-plus"], [data-testid="conversation-clip"], footer [data-icon="plus"], footer [data-icon="attach-menu-plus"], footer button[aria-label="Attach"], footer [data-testid="clip"]',
     mediaFileInput: 'input[type="file"][accept*="image"], input[type="file"]',
     mediaPreview: '[data-testid="media-caption-input-container"], [data-testid="media-viewer-modal"], div[data-animate-media-viewer="true"], div[role="dialog"]:has([data-testid="media-caption-input-container"])',
@@ -62,7 +62,7 @@ if (!isExtensionValid()) {
 
     // State detection – fallbacks are critical for WA Business
     startupScreen: '[data-testid="startup"]',
-    qrCode: '[data-testid="qrcode"], canvas[aria-label="Scan me!"], [data-ref]',
+    qrCode: '[data-testid="qrcode"], canvas[aria-label="Scan me!"]',
     invalidNumberPopup: '[data-testid="popup-contents"], [role="dialog"]',
     okButton: '[data-testid="popup-controls-ok"], [role="dialog"] button',
 
@@ -169,36 +169,14 @@ if (!isExtensionValid()) {
     return false;
   }
 
-  function dismissInvalidNumberPopup() {
-    // Try the specific data-testid popup first
-    let popup = document.querySelector('[data-testid="popup-contents"]');
-    let okBtn = null;
-
-    if (popup) {
-      okBtn = document.querySelector('[data-testid="popup-controls-ok"]');
-    } else {
-      // Fallback: check role="dialog" but ONLY if it contains error-related text
-      const dialogs = document.querySelectorAll('[role="dialog"]');
-      for (const dialog of dialogs) {
-        const text = (dialog.textContent || '').toLowerCase();
-        if (text.includes('invalid') || text.includes('phone number') || text.includes('not found') || text.includes("doesn't have")) {
-          popup = dialog;
-          okBtn = dialog.querySelector('button');
-          break;
-        }
+  function detectInvalidNumberPopup() {
+    for (const popup of document.querySelectorAll('[data-testid="popup-contents"], [role="dialog"]')) {
+      const text = (popup.textContent || '').trim();
+      if (/phone number (?:shared via url )?is invalid|not on whatsapp|not registered on whatsapp|nomor telepon.{0,40}(?:tidak valid|tidak terdaftar)|nomor.{0,30}tidak ada di whatsapp/i.test(text)) {
+        return { success: false, invalidNumber: true, error: text.slice(0, 200) };
       }
     }
-
-    if (!popup) return null;
-
-    const errorText = popup.textContent || 'Invalid number';
-    if (okBtn) okBtn.click();
-
-    return {
-      success: false,
-      invalidNumber: true,
-      error: errorText.slice(0, 200)
-    };
+    return null;
   }
 
   /**
@@ -258,382 +236,73 @@ if (!isExtensionValid()) {
     }
   }
 
-  let currentVerifiedChat = { phone: '', name: '', timestamp: 0 };
-
-  async function getActiveChatPhoneNumber() {
-    const mainHeader = document.querySelector('#main header');
-    if (!mainHeader) return null;
-
-    // 1. Direct digits in aria-label of compose input
-    const input = document.querySelector(WASelectors.messageInput);
-    if (input) {
-      const inputAria = input.getAttribute('aria-label') || '';
-      const ariaDigits = inputAria.replace(/\D/g, '');
-      if (ariaDigits.length >= 7) return ariaDigits;
-    }
-
-    // 2. Direct digits in main header text
-    const headerDigits = (mainHeader.textContent || '').replace(/\D/g, '');
-    if (headerDigits.length >= 7) return headerDigits;
-
-    // 3. For saved contacts with names, peek at profile details
-    const profileBtn = mainHeader.querySelector('[data-testid="conversation-info-header"]')
-      || mainHeader.querySelector('div[role="button"][title="Profile details"]');
-    if (!profileBtn) return null;
-
-    profileBtn.click();
-    await sleep(400);
-
-    const drawer = document.querySelector('[data-testid="drawer-right"], [data-testid="contact-info-drawer"], section');
-    const drawerText = drawer ? (drawer.innerText || drawer.textContent || '') : '';
-
-    // Immediately close profile drawer
-    const closeBtn = document.querySelector('[data-testid="btn-closer"], button[aria-label="Close"]');
-    if (closeBtn) {
-      if (typeof closeBtn.click === 'function') closeBtn.click();
-      simulateClick(closeBtn);
-    }
-
-    // Extract phone numbers from drawer text (e.g. +971 52 159 9191)
-    const matches = drawerText.match(/\+?\d[\d\s-]{7,18}\d/g) || [];
-    for (const m of matches) {
-      const d = m.replace(/\D/g, '');
-      if (d.length >= 7 && d.length <= 15) return d;
-    }
-
-    return null;
+  // Match a complete phone number, never a suffix, name or arbitrary header text.
+  function matchesPhone(value, expected) {
+    const candidates = String(value || '').match(/\+?\d[\d ().-]{5,24}\d/g) || [];
+    return candidates.some(candidate => candidate.replace(/\D/g, '') === expected);
   }
 
   function isChatAlreadyOpen(digits) {
-    const rawTarget = String(digits || '').replace(/\D/g, '');
-    if (!rawTarget || rawTarget.length < 7) return false;
-    const last7Target = rawTarget.slice(-7);
-
-    // Check 1: Message input aria-label (e.g. "Type a message to +971 52 184 5172")
-    const input = document.querySelector(WASelectors.messageInput);
-    if (input) {
-      const inputAria = input.getAttribute('aria-label') || '';
-      const ariaDigits = inputAria.replace(/\D/g, '');
-      if (ariaDigits.length >= 7 && (ariaDigits.includes(last7Target) || ariaDigits.includes(rawTarget))) {
-        return true;
-      }
-    }
-
-    // Check 2: Active chat header contact title / title attribute
-    const titleEl = document.querySelector(WASelectors.chatContactName)
-      || document.querySelector('#main header [title]')
-      || document.querySelector('#main header span[dir="auto"]');
-    if (titleEl) {
-      const titleText = titleEl.getAttribute('title') || titleEl.textContent || '';
-      const titleDigits = titleText.replace(/\D/g, '');
-      if (titleDigits.length >= 7 && (titleDigits.includes(last7Target) || titleDigits.includes(rawTarget))) {
-        return true;
-      }
-    }
-
-    // Check 3: Full main header text
-    const mainHeader = document.querySelector('#main header');
-    if (mainHeader) {
-      const headerText = mainHeader.textContent || '';
-      const headerDigits = headerText.replace(/\D/g, '');
-      if (headerDigits.length >= 7 && (headerDigits.includes(last7Target) || headerDigits.includes(rawTarget))) {
-        return true;
-      }
-    }
-
-    // Check 4: Tracked active verified chat
-    if (currentVerifiedChat.phone === rawTarget && currentVerifiedChat.name && mainHeader) {
-      if (mainHeader.textContent.includes(currentVerifiedChat.name)) {
-        return true;
-      }
-    }
-
-    return false;
+    const header = document.querySelector('#main header');
+    const input = document.querySelector('#main footer [contenteditable="true"]');
+    if (!header || !input) return false;
+    const title = document.querySelector(WASelectors.chatContactName);
+    return matchesPhone(input.getAttribute('aria-label'), digits)
+      || matchesPhone(title?.getAttribute('title'), digits)
+      || matchesPhone(title?.textContent, digits);
   }
 
   async function isChatOpenOrVerify(digits) {
-    const rawTarget = String(digits || '').replace(/\D/g, '');
-    if (!rawTarget || rawTarget.length < 7) return false;
+    if (!/^[1-9]\d{6,14}$/.test(digits)) return false;
+    if (isChatAlreadyOpen(digits)) return true;
 
-    // Fast check first
-    if (isChatAlreadyOpen(rawTarget)) return true;
-
-    // If chat is open but has a contact name with no digits, verify via profile details
-    const activePhone = await getActiveChatPhoneNumber();
-    if (activePhone) {
-      const last7Target = rawTarget.slice(-7);
-      if (activePhone.includes(rawTarget) || activePhone.includes(last7Target)) {
-        const headerTitle = document.querySelector(WASelectors.chatContactName)?.textContent?.trim() || '';
-        currentVerifiedChat = { phone: rawTarget, name: headerTitle, timestamp: Date.now() };
-        return true;
-      }
-    }
-
-    return false;
-  }
-
-
-  function setElementInputValue(inputEl, text) {
-    if (!inputEl) return;
-    inputEl.focus();
-    if (inputEl.tagName === 'INPUT') {
-      const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-      if (nativeSetter) {
-        nativeSetter.call(inputEl, text);
-      } else {
-        inputEl.value = text;
-      }
-      inputEl.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
-      inputEl.dispatchEvent(new Event('input', { bubbles: true }));
-      inputEl.dispatchEvent(new Event('change', { bubbles: true }));
-    } else {
-      const range = document.createRange();
-      range.selectNodeContents(inputEl);
-      const sel = window.getSelection();
-      if (sel) {
-        sel.removeAllRanges();
-        sel.addRange(range);
-      }
-      document.execCommand('delete', false, null);
-      document.execCommand('insertText', false, text);
-      inputEl.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
-      inputEl.dispatchEvent(new Event('input', { bubbles: true }));
-    }
-  }
-
-  function clickBackButton() {
-    const backBtn = document.querySelector(WASelectors.backButton)?.closest('button')
-      || document.querySelector(WASelectors.backButton);
-    if (backBtn) {
-      if (typeof backBtn.click === 'function') backBtn.click();
-      simulateClick(backBtn);
-    }
-  }
-
-  async function openChatViaNewChat(digits) {
-    const rawDigits = String(digits || '').replace(/\D/g, '');
-    if (!rawDigits || rawDigits.length < 7) return null;
-    const last7Target = rawDigits.slice(-7);
-
-    // 1. Close any existing drawer or modals before clicking
-    clickBackButton();
-    await sleep(300);
-
-    // 2. Find and click "New chat" button
-    let newChatBtn = document.querySelector(WASelectors.newChatButton);
-    if (newChatBtn) {
-      newChatBtn = newChatBtn.closest('button') || newChatBtn;
-      simulateClick(newChatBtn);
-    } else {
-      dbg('New chat button not found');
-      return null;
-    }
-
-    // 3. Wait for the New Chat drawer with its search input
-    let backBtn = null;
-    let drawer = null;
-    let searchInput = null;
-    const drawerStart = Date.now();
-
-    while (Date.now() - drawerStart < 5000) {
-      backBtn = document.querySelector('button[aria-label="Back"]');
-      if (backBtn) {
-        drawer = backBtn.closest('div.copyable-area, div[tabindex="-1"], div:has(> header)') || backBtn.parentElement;
-        if (drawer) {
-          const inputs = Array.from(drawer.querySelectorAll('input[role="textbox"], input'));
-          searchInput = inputs.find(inp => {
-            const placeholder = (inp.placeholder || inp.getAttribute('aria-label') || '').toLowerCase();
-            return placeholder.includes('search') || placeholder.includes('name') || placeholder.includes('number');
-          }) || inputs[0];
-
-          if (searchInput && searchInput.offsetParent !== null) break;
-        }
-      }
-      await sleep(150);
-    }
-
-    if (!drawer || !searchInput) {
-      dbg('New chat search input not found in drawer');
-      clickBackButton();
-      return null;
-    }
-
-    await sleep(200);
-    setElementInputValue(searchInput, rawDigits);
-
-    // 4. Wait for search results inside drawer and click matching candidate
-    const searchStart = Date.now();
-    let matchingCandidate = null;
-    let candidateName = '';
-
-    while (Date.now() - searchStart < 12000) {
-      const invalid = dismissInvalidNumberPopup();
-      if (invalid) {
-        clickBackButton();
-        return invalid;
-      }
-
-      // Check if "No results found" is displayed
-      const textNodes = Array.from(drawer.querySelectorAll('h1, h2, [role="heading"], div, span'));
-      const noResults = textNodes.some(h => {
-        const t = (h.textContent || '').toLowerCase();
-        return t.includes('no results found') || t.includes('no contacts found');
-      });
-      if (noResults) {
-        clickBackButton();
-        return {
-          success: false,
-          invalidNumber: true,
-          error: `Phone number ${rawDigits} is not registered on WhatsApp`
-        };
-      }
-
-      // Query candidate elements, strictly excluding "New group", "New contact", etc.
-      const candidateEls = Array.from(drawer.querySelectorAll(
-        'div[data-testid="cell-frame-container"]'
-      )).filter(el => {
-        const testid = (el.getAttribute('data-testid') || '').toLowerCase();
-        if (testid.includes('new-group') || testid.includes('new-contact') || testid.includes('new-community') || testid.includes('new-broadcast')) {
-          return false;
-        }
-        const text = (el.textContent || '').trim().toLowerCase();
-        if (text === 'new group' || text === 'new contact' || text === 'new community' || text === 'new business broadcast') {
-          return false;
-        }
-        return true;
-      });
-
-      // Find matching candidate by digits
-      let candidate = candidateEls.find(c => {
-        const textDigits = (c.textContent || '').replace(/\D/g, '');
-        return textDigits && (textDigits.includes(rawDigits) || textDigits.includes(last7Target));
-      });
-
-      // If exactly 1 candidate and search had time to filter (> 500ms)
-      if (!candidate && candidateEls.length === 1 && (Date.now() - searchStart > 500)) {
-        candidate = candidateEls[0];
-      }
-
-      if (candidate) {
-        matchingCandidate = candidate;
-        candidateName = candidate.querySelector('[data-testid="cell-frame-title"], [title]')?.textContent?.trim()
-          || candidate.textContent.trim();
-        dbg(`Found candidate in drawer for ${rawDigits}: "${candidateName}"`);
-        break;
-      }
-
-      await sleep(250);
-    }
-
-    if (!matchingCandidate) {
-      clickBackButton();
-      return null;
-    }
-
-    // 5. Open candidate: press Enter on search input AND click candidate
-    triggerEnterKey(searchInput);
-
-    const clickable = matchingCandidate.closest('div[role="button"]')
-      || matchingCandidate.querySelector('[role="button"]')
-      || matchingCandidate;
-    simulateClick(clickable);
-
-    // 6. Positively wait for drawer to close AND chat window to be active for THIS contact
-    const switched = await waitForCondition(() => {
-      const hasBack = !!document.querySelector('button[aria-label="Back"]');
-      if (hasBack) return false;
-
-      const directMatch = isChatAlreadyOpen(rawDigits);
-      const nameMatch = candidateName && (document.querySelector('#main header')?.textContent || '').includes(candidateName);
-      return directMatch || nameMatch;
-    }, 8000, 200);
-
-    if (switched) {
-      currentVerifiedChat = { phone: rawDigits, name: candidateName, timestamp: Date.now() };
-      dbg(`Chat opened successfully via New Chat for ${rawDigits} (${candidateName})`);
-      await sleep(500); // Allow chat header & DOM to stabilize
-      return { success: true, method: 'new_chat_search', phone: rawDigits, name: candidateName };
-    }
-
-    clickBackButton();
-    return null;
-  }
-
-  async function openChatViaSideSearch(digits) {
-    const rawDigits = String(digits || '').replace(/\D/g, '');
-    if (!rawDigits || rawDigits.length < 7) return null;
-    const last7Target = rawDigits.slice(-7);
-
-    const sidePanel = document.querySelector(WASelectors.sidePanel);
-    if (!sidePanel) return null;
-
-    const sideInput = sidePanel.querySelector('input[data-tab="3"], [role="textbox"]');
-    if (!sideInput) return null;
-
-    setElementInputValue(sideInput, rawDigits);
-
-    const start = Date.now();
-
-    while (Date.now() - start < 8000) {
-      const invalid = dismissInvalidNumberPopup();
-      if (invalid) return invalid;
-
-      const cells = Array.from(sidePanel.querySelectorAll('div[data-testid="cell-frame-container"][role="button"], [role="gridcell"], [role="listitem"]'));
-      for (const cell of cells) {
-        const textDigits = (cell.textContent || '').replace(/\D/g, '');
-        if (textDigits && (textDigits.includes(rawDigits) || textDigits.includes(last7Target))) {
-          const clickable = cell.closest('[role="button"]') || cell;
-          simulateClick(clickable);
-
-          const switched = await waitForCondition(() => {
-            return isChatAlreadyOpen(rawDigits);
-          }, 8000, 200);
-
-          if (switched) {
-            dbg(`Chat opened successfully via Side Search for ${rawDigits}`);
-            currentVerifiedChat = { phone: rawDigits, name: '', timestamp: Date.now() };
-            await sleep(500);
-            return { success: true, method: 'side_search' };
-          }
-        }
-      }
-      await sleep(250);
-    }
-
-    return null;
+    // Saved contacts may have a name rather than a number in the header.
+    // Use only the dedicated contact information drawer, never a generic section.
+    const header = document.querySelector('#main header');
+    if (!header || !document.querySelector('#main footer [contenteditable="true"]')) return false;
+    const profile = header.querySelector('[data-testid="conversation-info-header"], [title="Profile details"]');
+    const drawerSelector = '[data-testid="contact-info-drawer"], [data-testid="drawer-right"]';
+    if (!profile || document.querySelector(drawerSelector)) return false;
+    profile.click();
+    const drawer = await waitForElement(drawerSelector, 3000);
+    if (!drawer) return false;
+    const number = await waitForCondition(() => {
+      const fields = drawer.querySelectorAll('[data-testid="contact-info-phone-number"], [data-testid="phone-number"], a[href^="tel:"]');
+      return Array.from(fields).some(field => matchesPhone(field.getAttribute('href') || field.textContent, digits));
+    }, 3000);
+    const close = drawer.querySelector('[data-testid="btn-closer"], button[aria-label="Close"], button[aria-label="Tutup"]');
+    if (!close) return false;
+    close.click();
+    const closed = await waitForCondition(() => !document.querySelector(drawerSelector), 3000);
+    return !!number && !!closed && document.querySelector('#main header') === header;
   }
 
   async function handleOpenChat(phone) {
     const digits = String(phone || '').replace(/\D/g, '');
-    if (!digits || digits.length < 7) {
-      return { success: false, error: 'Invalid phone number provided' };
+    if (!/^[1-9]\d{6,14}$/.test(digits)) {
+      return { success: false, invalidNumber: true, error: 'Invalid international phone number' };
     }
+    const invalid = detectInvalidNumberPopup();
+    if (invalid) return invalid;
+    if (await isChatOpenOrVerify(digits)) return { success: true, method: 'verified_open' };
+    return { success: false, error: 'Recipient could not be verified in the active chat' };
+  }
 
-    // 1. Check if chat is already active for this recipient
-    if (await isChatOpenOrVerify(digits)) {
-      dbg(`Chat for ${digits} is already active`);
-      return { success: true, method: 'already_open' };
-    }
-
-    // 2. Try New Chat in-page automation (supports saved & unsaved numbers)
-    const newChatResult = await openChatViaNewChat(digits);
-    if (newChatResult?.success) return newChatResult;
-    if (newChatResult?.invalidNumber) return newChatResult;
-
-    // 3. Fallback: Try main side panel search
-    const sideResult = await openChatViaSideSearch(digits);
-    if (sideResult?.success) return sideResult;
-    if (sideResult?.invalidNumber) return sideResult;
-
-    // 4. Final verification: only declare success if the chat actually matches
-    if (await isChatOpenOrVerify(digits)) {
-      return { success: true, method: 'verified_open' };
-    }
-
-    return {
-      success: false,
-      error: `Could not open chat for ${digits} in WhatsApp Web`
-    };
+  async function waitForOpenedChat(phone) {
+    const digits = String(phone || '').replace(/\D/g, '');
+    if (!/^[1-9]\d{6,14}$/.test(digits)) return { success: false, invalidNumber: true, error: 'Invalid international phone number' };
+    const state = await waitForCondition(() => detectInvalidNumberPopup()
+      || (document.querySelector('#main footer [contenteditable="true"]') && { composer: true }), 25000, 250);
+    if (state?.invalidNumber) return state;
+    if (!state) return { success: false, error: 'Chat did not load; check WhatsApp Web login and connectivity' };
+    // The composer can render for the previous conversation before the new
+    // header updates. Allow the complete recipient identity to settle first.
+    const settled = await waitForCondition(() => detectInvalidNumberPopup()
+      || (isChatAlreadyOpen(digits) && { success: true }), 5000, 250);
+    if (settled?.invalidNumber) return settled;
+    const verified = settled?.success || await isChatOpenOrVerify(digits);
+    return verified ? { success: true, method: 'verified_navigation' }
+      : { success: false, error: 'Chat opened but exact recipient could not be verified; inspect manually' };
   }
 
   async function sendTextMessage(message, humanTyping = false) {
@@ -668,27 +337,12 @@ if (!isExtensionValid()) {
     }
 
     // Step 2: Wait for input text to clear (indicates message was consumed and sent by WhatsApp)
-    let inputCleared = await waitForCondition(() => {
+    const inputCleared = await waitForCondition(() => {
       const curInput = document.querySelector(WASelectors.messageInput);
-      if (!curInput) return true;
+      if (!curInput) return false;
       const curText = (curInput.textContent || curInput.innerText || '').trim();
       return curText === '';
     }, 4000, 150);
-
-    // Step 3: If input is still not cleared after 4s, try a single Enter keypress as fallback
-    if (!inputCleared) {
-      dbg('Input still has text after send button click, trying single Enter keypress fallback');
-      const curInput = document.querySelector(WASelectors.messageInput);
-      if (curInput) {
-        curInput.focus();
-        triggerEnterKey(curInput);
-      }
-      inputCleared = await waitForCondition(() => {
-        const cur = document.querySelector(WASelectors.messageInput);
-        if (!cur) return true;
-        return (cur.textContent || cur.innerText || '').trim() === '';
-      }, 3000, 150);
-    }
 
     if (!inputCleared) {
       return { success: false, error: 'Message input did not clear after send attempt' };
@@ -993,11 +647,13 @@ if (!isExtensionValid()) {
         if (humanTyping) {
           await simulateTyping(captionInputEl, caption, 35);
         } else {
-          await setInputText(captionInputEl, caption);
+          if (!await setInputText(captionInputEl, caption)) {
+            return { success: false, error: 'Caption could not be verified; media not sent' };
+          }
         }
         await sleep(500);
       } else {
-        dbg('Caption input not found, continuing without caption');
+        return { success: false, error: 'Caption input not found; media not sent' };
       }
     }
 
@@ -1025,24 +681,10 @@ if (!isExtensionValid()) {
 
     // 5. Positively wait for media preview modal to unmount / dismiss
     // Generous 12s timeout allows WhatsApp to process media and upload
-    let modalDismissed = await waitForCondition(() => !isMediaModalActive(), 12000, 300);
+    const modalDismissed = await waitForCondition(() => !isMediaModalActive(), 12000, 300);
 
-    // If modal is still lingering after 12s, attempt a single fallback send dispatch
-    if (!modalDismissed && isMediaModalActive()) {
-      dbg('Modal still active after 12s, trying fallback send click once');
-      const retryBtn = findMediaSendButton();
-      if (retryBtn) {
-        const retryTarget = retryBtn.closest('button') || retryBtn.closest('[role="button"]') || retryBtn;
-        simulateClick(retryTarget);
-      } else if (captionInputEl && captionInputEl.isConnected) {
-        captionInputEl.focus();
-        triggerEnterKey(captionInputEl);
-      }
-      modalDismissed = await waitForCondition(() => !isMediaModalActive(), 6000, 300);
-    }
-
-    if (isMediaModalActive()) {
-      return { success: false, error: 'Media preview dialog did not close after sending' };
+    if (!modalDismissed || isMediaModalActive()) {
+      return { success: false, error: 'Media send status uncertain; verify manually before sending again' };
     }
 
     dbg('Media send completed successfully');
@@ -1058,6 +700,7 @@ if (!isExtensionValid()) {
     switch (type) {
       case 'CHECK_READY': return { ready: await isWhatsAppReady() };
       case 'OPEN_CHAT': return handleOpenChat(payload.phone);
+      case 'WAIT_OPEN_CHAT': return waitForOpenedChat(payload.phone);
       case 'SEND_IN_CURRENT_CHAT': {
         const expectedDigits = payload.expectedPhone ? String(payload.expectedPhone).replace(/\D/g, '') : '';
         const now = Date.now();
@@ -1069,7 +712,7 @@ if (!isExtensionValid()) {
           (expectedDigits && window.__vsenderLastSendPhone === expectedDigits && now - (window.__vsenderLastSendTime || 0) < 4000)
         ) {
           dbg('Duplicate send call suppressed by global lock/debounce for recipient:', expectedDigits);
-          return { success: true, deduped: true };
+          return { success: false, error: 'Duplicate or concurrent send suppressed; verify the conversation manually' };
         }
 
         window.__vsenderGlobalSending = true;
@@ -1078,6 +721,7 @@ if (!isExtensionValid()) {
         document.documentElement.dataset.vsenderSending = 'true';
 
         try {
+          if (!expectedDigits) return { success: false, error: 'Missing expected recipient' };
           if (expectedDigits) {
             const isVerified = await isChatOpenOrVerify(expectedDigits);
             if (!isVerified) {

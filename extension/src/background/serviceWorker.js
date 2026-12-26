@@ -1,3 +1,5 @@
+importScripts('onboarding.js');
+
 /**
  * Background Service Worker - Orchestrator
  *
@@ -5,7 +7,7 @@
  * Chat opening and message sending are split so navigation/reload does
  * not destroy the active send attempt.
  *
- * v1.2.7 — production build
+ * v1.2.8 — production build
  */
 
 // Set to true only during local development
@@ -91,8 +93,10 @@ async function loadQueue() {
 
     for (const item of queue) {
       if (item.status === QueueStatus.SENDING) {
-        item.status = QueueStatus.RETRY;
-        item.retryAfter = Date.now();
+        item.status = QueueStatus.FAILED;
+        item.error = 'Interrupted while sending; delivery uncertain. Verify manually before resending.';
+        item.retryAfter = null;
+        queueMeta.isPaused = true;
         item.updatedAt = Date.now();
       }
     }
@@ -301,10 +305,12 @@ function getQueueSnapshot() {
   }));
 }
 
-async function sendMessageToContentScript(tabId, payload) {
+async function sendMessageToContentScript(tabId, payload, timeout = 90000) {
   try {
     return await new Promise((resolve) => {
+      const timer = setTimeout(() => resolve({ success: false, error: 'CONTENT_RESPONSE_TIMEOUT' }), timeout);
       chrome.tabs.sendMessage(tabId, payload, (response) => {
+        clearTimeout(timer);
         if (chrome.runtime.lastError) {
           const errMsg = chrome.runtime.lastError.message;
           if (errMsg.includes('Could not establish connection') || errMsg.includes('context invalidated')) {
@@ -335,7 +341,7 @@ async function findWhatsAppTab() {
 async function ensureContentScriptInjected(tabId) {
   try {
     // Quick check: if the content script is already running, it will respond
-    const pingResult = await sendMessageToContentScript(tabId, { type: 'PING' });
+    const pingResult = await sendMessageToContentScript(tabId, { type: 'PING' }, 3000);
     if (pingResult.pong) return true;
   } catch {
     // Expected if content script isn't loaded
@@ -362,8 +368,8 @@ async function waitForWhatsAppReady(tabId, timeout = 30000) {
 
   while (Date.now() - start < timeout) {
     // ── Respect STOP signal ───────────────────────────────────────────────
-    if (queueMeta.isStopped) {
-      return { ready: false, error: 'Queue stopped by user' };
+    if (queueMeta.isStopped || queueMeta.isPaused) {
+      return { ready: false, error: 'Queue stopped or paused by user' };
     }
 
     const tab = await chrome.tabs.get(tabId).catch(() => null);
@@ -372,7 +378,7 @@ async function waitForWhatsAppReady(tabId, timeout = 30000) {
     }
 
     if (tab.status === 'complete') {
-      const ready = await sendMessageToContentScript(tabId, { type: 'CHECK_READY' });
+      const ready = await sendMessageToContentScript(tabId, { type: 'CHECK_READY' }, 3000);
       if (ready.ready) {
         return { ready: true };
       }
@@ -392,12 +398,12 @@ async function waitForWhatsAppReady(tabId, timeout = 30000) {
 }
 
 async function openChatForItem(tabId, phone) {
-  if (queueMeta.isStopped) {
+  if (queueMeta.isStopped || queueMeta.isPaused) {
     return { success: false, stage: 'open', error: 'Queue stopped by user', stopped: true };
   }
 
   const digits = String(phone || '').replace(/\D/g, '');
-  log('info', 'ChatNavigation', `Opening chat for ${digits} via in-page automation`);
+  log('info', 'ChatNavigation', `Opening chat for ${digits} via public chat URL`);
 
   // Ensure WhatsApp Web tab is ready
   const readyResult = await waitForWhatsAppReady(tabId, 20000);
@@ -410,30 +416,36 @@ async function openChatForItem(tabId, phone) {
     };
   }
 
-  // Ask content script to open the chat in-page without reloading
-  const openResult = await sendMessageToContentScript(tabId, {
-    type: 'OPEN_CHAT',
-    payload: { phone: digits }
-  });
-
-  if (openResult.success) {
-    return { success: true };
+  // Use WhatsApp's public click-to-chat URL, not unstable search-result selectors.
+  // Navigation precedes the send operation and is followed by exact DOM verification.
+  if (queueMeta.isStopped || queueMeta.isPaused) {
+    return { success: false, stage: 'open', stopped: true };
   }
-
-  if (openResult.invalidNumber) {
-    return { success: false, stage: 'open', error: openResult.error, permanent: true };
+  if (!/^[1-9]\d{6,14}$/.test(digits)) {
+    return { success: false, stage: 'open', permanent: true, error: 'Invalid international number' };
   }
-
-  return {
-    success: false,
-    stage: 'open',
-    error: openResult.error || 'Failed to open chat for contact'
-  };
+  log('info', 'ChatNavigation', 'Opening public WhatsApp chat URL');
+  try {
+    await chrome.tabs.update(tabId, { url: 'https://web.whatsapp.com/send?phone=' + encodeURIComponent(digits) });
+    const loaded = await waitForWhatsAppReady(tabId, 45000);
+    if (!loaded.ready) return { success: false, stage: 'open', error: loaded.error };
+    if (queueMeta.isStopped || queueMeta.isPaused) {
+      return { success: false, stage: 'open', stopped: true };
+    }
+    const result = await sendMessageToContentScript(tabId, {
+      type: 'WAIT_OPEN_CHAT', payload: { phone: digits }
+    }, 45000);
+    if (result.success) return { success: true };
+    return { success: false, stage: 'open', permanent: !!result.invalidNumber,
+      error: result.error || 'Chat could not be verified' };
+  } catch (err) {
+    return { success: false, stage: 'open', error: err.message };
+  }
 }
 
 async function sendCurrentChatMessage(tabId, item) {
   // Abort immediately if STOP was pressed while we were opening the chat
-  if (queueMeta.isStopped) {
+  if (queueMeta.isStopped || queueMeta.isPaused) {
     return { success: false, stage: 'send', error: 'Queue stopped by user', stopped: true };
   }
 
@@ -456,6 +468,8 @@ async function sendCurrentChatMessage(tabId, item) {
   return {
     success: false,
     stage: 'send',
+    permanent: true,
+    uncertain: true,
     error: result.error || 'Failed to send message'
   };
 }
@@ -490,6 +504,12 @@ async function processQueue() {
 
       const item = getNextItem();
       if (!item) {
+        const futureRetries = queue.filter(entry => entry.status === QueueStatus.RETRY && entry.attempts < (entry.maxAttempts || 3));
+        if (futureRetries.length) {
+          const next = Math.min(...futureRetries.map(entry => entry.retryAfter || Date.now()));
+          await sleepInterruptible(Math.max(100, next - Date.now()));
+          continue;
+        }
         log('info', 'Queue', 'No more items to process');
         break;
       }
@@ -505,6 +525,7 @@ async function processQueue() {
       contentScriptTabId = waTab.id;
 
       const readyCheck = await waitForWhatsAppReady(waTab.id, 45000);
+      if (queueMeta.isPaused || queueMeta.isStopped) break;
       if (!readyCheck.ready) {
         if (queueMeta.isStopped) {
           // User pressed STOP — break cleanly without pausing or logging an error
@@ -545,6 +566,10 @@ async function processQueue() {
       } else {
         const stageLabel = finalResult.stage === 'open' ? 'Failed to open chat' : 'Failed to send message';
         const formattedError = `${stageLabel}: ${finalResult.error}`;
+        if (finalResult.uncertain) {
+          queueMeta.isPaused = true;
+          log('warn', 'Queue', 'Delivery status uncertain. Queue paused; inspect the chat before resending.');
+        }
 
         if (finalResult.permanent || item.attempts >= (item.maxAttempts || 3)) {
           item.status = QueueStatus.FAILED;
@@ -568,7 +593,7 @@ async function processQueue() {
 
       if (queueMeta.isPaused || queueMeta.isStopped) break;
 
-      const delay = item.status === QueueStatus.RETRY ? getRetryDelay(item.attempts - 1) : getDelay();
+      const delay = item.status === QueueStatus.RETRY ? Math.max(0, item.retryAfter - Date.now()) : getDelay();
       log('info', 'RateLimiter', `Waiting ${Math.round(delay / 1000)}s before next message`);
       await sleepInterruptible(delay); // honours STOP/PAUSE within 500 ms
     }
@@ -602,6 +627,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === 'WA_BULK_SCHEDULE') {
+    if (queueMeta.isStopped || queueMeta.isPaused || !queueMeta.scheduledAt) return;
     log('info', 'Schedule', 'Scheduled time reached, starting bulk send.');
     queueMeta.isPaused = false;
     queueMeta.isStopped = false;
@@ -633,6 +659,8 @@ async function handleMessage(message, sender) {
       return { acknowledged: true };
 
     case 'INITIALIZE_QUEUE': {
+      if (isProcessing || queueLock) return { success: false, error: 'Stop the active queue before replacing it' };
+      await chrome.alarms.clear('WA_BULK_SCHEDULE');
       const { contacts, messageTemplate, media } = message.payload;
       queue = [];
       const seenPhones = new Set();
@@ -711,6 +739,8 @@ async function handleMessage(message, sender) {
 
     // Atomic alternative: initialise the queue AND start in one round-trip
     case 'START_FRESH': {
+      if (isProcessing || queueLock) return { success: false, error: 'Stop the active queue before starting a new one' };
+      await chrome.alarms.clear('WA_BULK_SCHEDULE');
       const { contacts, messageTemplate, media, scheduledAt } = message.payload;
       queue = [];
       const seenPhones = new Set();

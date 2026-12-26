@@ -6,6 +6,7 @@ export default [
       sourceType: 'module',
       globals: {
         chrome: 'readonly',
+        importScripts: 'readonly',
         globalThis: 'readonly',
         FileReader: 'readonly',
         Uint8Array: 'readonly',
